@@ -1,18 +1,17 @@
-import pandas as pd
 import os
 import re
 import sys
 import urllib.parse
-from sqlalchemy import create_engine, text
 from pathlib import Path
+
+import pandas as pd
 from dotenv import load_dotenv
+from sqlalchemy import create_engine, text
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ENV_PATH = SCRIPT_DIR / ".env"
-if not ENV_PATH.exists():
-    raise FileNotFoundError(f"Missing configuration file: {ENV_PATH}")
-
-load_dotenv(dotenv_path=ENV_PATH)
+if ENV_PATH.exists():
+    load_dotenv(dotenv_path=ENV_PATH)
 
 SQL_SERVER = os.getenv("DB_SERVER")
 DATABASE = os.getenv("DB_NAME")
@@ -28,7 +27,8 @@ TARGET_TABLE = "Fact_Urban_Mobility_Processed"
 
 params = urllib.parse.quote_plus(
     "DRIVER={ODBC Driver 17 for SQL Server};"
-    f"SERVER={SQL_SERVER};DATABASE={DATABASE};UID={USERNAME};PWD={PASSWORD};TrustServerCertificate=yes;"
+    f"SERVER={SQL_SERVER};DATABASE={DATABASE};UID={USERNAME};PWD={PASSWORD};"
+    "TrustServerCertificate=yes;"
 )
 engine = create_engine(f"mssql+pyodbc:///?odbc_connect={params}", fast_executemany=True)
 
@@ -106,23 +106,25 @@ def normalize_df(df: pd.DataFrame) -> pd.DataFrame:
     if dups:
         df = df.drop(columns=dups)
 
-    df = df.rename(columns={
-        "latitude_geocode": "latitude",
-        "longitude_geocode": "longitude",
-        "street_number": "numero_logradouro",
-        "standardized_street_name": "logradouro_pmsp",
-        "traffic_department_id": "get_sigla",
-        "regional_group_id": "det",
-        "sub_prefecture_id": "sub_sigla",
-        "district_name": "distrito_nome",
-        "region_name": "regiao_nome",
-        "road_classification": "classificacao",
-        "similarity_score": "similaridade",
-        "outside_boundary": "fora_circunscricao",
-        "search_source": "fonte_busca",
-        "road_code": "codlog",
-        "is_complex_road": "is_complex",
-    })
+    df = df.rename(
+        columns={
+            "latitude_geocode": "latitude",
+            "longitude_geocode": "longitude",
+            "street_number": "numero_logradouro",
+            "standardized_street_name": "logradouro_pmsp",
+            "traffic_department_id": "get_sigla",
+            "regional_group_id": "det",
+            "sub_prefecture_id": "sub_sigla",
+            "district_name": "distrito_nome",
+            "region_name": "regiao_nome",
+            "road_classification": "classificacao",
+            "similarity_score": "similaridade",
+            "outside_boundary": "fora_circunscricao",
+            "search_source": "fonte_busca",
+            "road_code": "codlog",
+            "is_complex_road": "is_complex",
+        }
+    )
 
     for col in ["latitude_original", "longitude_original", "latitude", "longitude"]:
         if col in df.columns:
@@ -150,8 +152,6 @@ def load_and_sync_data(full_reload: bool = False):
     df = normalize_df(pd.read_excel(INPUT_FILE, engine="openpyxl"))
     df = df.dropna(subset=["id_sinistro"])
     df["id_sinistro"] = df["id_sinistro"].astype(int)
-
-    # Protege contra duplicatas vindas do Excel (tabela destino não tem PK)
     df = df.drop_duplicates(subset=["id_sinistro"], keep="first")
 
     if full_reload:
