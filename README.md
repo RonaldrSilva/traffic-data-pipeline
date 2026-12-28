@@ -13,21 +13,21 @@ An automated Data Engineering pipeline to extract, transform, load (ETL), and va
 The workflow is orchestrated via Prefect (`prefect_orchestrator.py`) and runs monthly between days **14 and 22** (or anytime with `--force`).
 
 ### 1. Traffic Incidents
-- `traffic_incidents_downloader.py`: Downloads public ZIP dataset, validates archive integrity, cleans raw numeric/text/coordinate fields, filters São Paulo incidents.
-- `traffic_db_loader.py`: Drops external FK if needed, recreates staging tables (`incidents_data`, `vehicles_data`, `victims_data`) with strict typing from `INFORMATION_SCHEMA`, runs single rolling backups, and loads with `fast_executemany` + safe batch + row-by-row fallback (resuming from last committed batch).
-- `traffic_enrichment.py`: Processes only new `id_sinistro` records in batches, uses file-signature-isolated checkpoints (loading ALL existing checkpoint batches on resume and cleaning after success), maps complex roads into `complex_road_name`/`is_complex`, normalizes `latitude_geocode/longitude_geocode` → `latitude/longitude`, removes Excel duplicate columns (`.1`, `.2`), and falls back to `latitude_original/longitude_original`.
-- `urban_mobility_loader.py`: Idempotent delta load into `Fact_Urban_Mobility_Processed`, validating FK against `incidents_data` and preventing duplicates. Supports `--full`.
+- `traffic_incidents_downloader.py`: Downloads public ZIP dataset, validates archive integrity, cleans raw numeric/text/coordinate fields, and filters São Paulo incidents (accent-insensitive).
+- `traffic_db_loader.py`: Validates incident files before modifying the DB, drops external FK, runs single rolling backups, recreates staging tables (`incidents_data`, `vehicles_data`, `victims_data`) with strict typing from `INFORMATION_SCHEMA` (`TABLE_SCHEMA = 'dbo'`), loads with `fast_executemany` + safe batch + row-by-row fallback, and restores the external FK (`WITH NOCHECK`) after `incidents_data` succeeds.
+- `traffic_enrichment.py`: Processes only new `id_sinistro` records in batches, uses file-signature-isolated Parquet checkpoints (loading all existing batches on resume and cleaning after success), maps complex roads with null-safe code cleaning, normalizes `latitude_geocode/longitude_geocode` -> `latitude/longitude`, removes Excel duplicate columns (`.1`, `.2`), falls back to `latitude_original/longitude_original`, and emits distinct skip signals (`ENRICHMENT_SKIPPED_NO_RAW` / `ENRICHMENT_SKIPPED_UP_TO_DATE`).
+- `urban_mobility_loader.py`: Idempotent delta load into `Fact_Urban_Mobility_Processed`, ensuring FK exists (`ensure_fk_exists()`), deduplicating by `id_sinistro`, and validating against `incidents_data`. Supports `--full`.
 
 ### 2. Demographics
-- `demographics_pipeline.py`: Fetches IBGE API data with retry session, prioritizes census over estimates on the same year using stable sorting (`mergesort`), updates `dim_population`.
+- `demographics_pipeline.py`: Fetches IBGE API data with retry session, prioritizes census over estimates on the same year using stable sorting (`mergesort`), and performs conditional upsert on partial API responses so census rows are preserved.
 
 ### 3. National Fleet
-- `fleet_data_crawler.py`: Headless Selenium crawler, accent-insensitive municipality filter, flexible `TOTAL` column lookup, checks previous year in Jan/Feb, deduplicates by `(year, month)`.
-- `fleet_db_loader.py`: Parses `date_ref` with explicit `%m/%Y`, skips load if DataFrame is empty, writes `dim_fleet_history`.
+- `fleet_data_crawler.py`: Headless Selenium crawler, accent-insensitive municipality filter, exact `TOTAL` column lookup with formatted-string parsing, checks previous year in Jan/Feb, and deduplicates by `(year, month)`.
+- `fleet_db_loader.py`: Parses `date_ref` with explicit `%m/%Y` (with ISO and `%d/%m/%Y` fallbacks), skips load if DataFrame is empty, and writes `dim_fleet_history`.
 
 ## Setup
-1. Copy `.env.example` to `.env` in the **same directory as the scripts** (the scripts load it via `Path(__file__).parent / ".env"`).
-2. Install dependencies: `pip install -r requirements.txt`.
+1. Copy `.env.example` to `.env` in the **same directory as the scripts** (OS environment variables are also supported).
+2. Install dependencies: `pip install -r requirements.txt` (requires ODBC Driver 17 for SQL Server and Chrome/ChromeDriver for Selenium).
 3. Run individual scripts or `python prefect_orchestrator.py` (optionally `--force`).
 
 ## Roadmap
