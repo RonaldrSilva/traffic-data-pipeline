@@ -1,0 +1,11 @@
+pandas
+numpy
+requests
+urllib3
+python-dotenv
+sqlalchemy
+pyodbc
+openpyxl
+selenium
+prefect
+python-dateutil
