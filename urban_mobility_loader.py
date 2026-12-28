@@ -72,6 +72,27 @@ def ensure_target_table_exists():
         conn.execution_options(isolation_level="AUTOCOMMIT").execute(text(sql))
 
 
+def ensure_fk_exists():
+    """Recria a FK caso tenha sido removida pelo staging loader."""
+    sql = f"""
+    IF OBJECT_ID('dbo.{TARGET_TABLE}', 'U') IS NOT NULL
+       AND NOT EXISTS (
+           SELECT 1 FROM sys.foreign_keys
+           WHERE name = 'fk_mobility_incidents_parent'
+       )
+    BEGIN
+        ALTER TABLE dbo.{TARGET_TABLE} WITH NOCHECK
+        ADD CONSTRAINT fk_mobility_incidents_parent
+            FOREIGN KEY (id_sinistro)
+            REFERENCES dbo.{PARENT_TABLE} (id_sinistro)
+            ON DELETE CASCADE
+            ON UPDATE CASCADE;
+    END
+    """
+    with engine.connect() as conn:
+        conn.execution_options(isolation_level="AUTOCOMMIT").execute(text(sql))
+
+
 def recreate_target_table():
     with engine.connect() as conn:
         conn.execution_options(isolation_level="AUTOCOMMIT").execute(
@@ -128,6 +149,10 @@ def load_and_sync_data(full_reload: bool = False):
     print(f"Reading pre-processed data: {INPUT_FILE.name}")
     df = normalize_df(pd.read_excel(INPUT_FILE, engine="openpyxl"))
     df = df.dropna(subset=["id_sinistro"])
+    df["id_sinistro"] = df["id_sinistro"].astype(int)
+
+    # Protege contra duplicatas vindas do Excel (tabela destino não tem PK)
+    df = df.drop_duplicates(subset=["id_sinistro"], keep="first")
 
     if full_reload:
         print("Full reload requested. Recreating target table...")
@@ -135,6 +160,7 @@ def load_and_sync_data(full_reload: bool = False):
         target_ids = set()
     else:
         ensure_target_table_exists()
+        ensure_fk_exists()
         target_ids = set(
             pd.read_sql(
                 f"SELECT DISTINCT id_sinistro FROM dbo.{TARGET_TABLE}", engine
@@ -146,8 +172,6 @@ def load_and_sync_data(full_reload: bool = False):
             f"SELECT DISTINCT id_sinistro FROM dbo.{PARENT_TABLE}", engine
         )["id_sinistro"].astype(int)
     )
-
-    df["id_sinistro"] = df["id_sinistro"].astype(int)
 
     df_valid = df[df["id_sinistro"].isin(parent_ids)].copy()
     df_new = df_valid[~df_valid["id_sinistro"].isin(target_ids)].copy()
