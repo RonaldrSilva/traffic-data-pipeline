@@ -74,15 +74,46 @@ def run_demographics_sync():
     )
     engine = create_engine(f"mssql+pyodbc:///?odbc_connect={params}", fast_executemany=True)
 
-    df_ibge.to_sql(
-        "dim_population",
-        engine,
-        if_exists="replace",
-        index=False,
-        dtype={"year": types.Integer(), "population": types.Integer()},
+       df_ibge = (
+        df_ibge
+        .sort_values(by=["year", "source_priority"], kind="mergesort")
+        .drop_duplicates(subset=["year"], keep="last")
+        .drop(columns=["source_priority"])
     )
+
+    # Se o censo falhou, não apaga anos históricos do censo que já estão no banco
+    has_census = not df_cen.empty
+    table_exists = pd.read_sql(
+        "SELECT OBJECT_ID('dbo.dim_population', 'U') AS oid",
+        engine
+    ).iloc[0]["oid"] is not None
+
+    params = urllib.parse.quote_plus(
+        "DRIVER={ODBC Driver 17 for SQL Server};"
+        f"SERVER={SQL_SERVER};DATABASE={DATABASE};UID={USERNAME};PWD={PASSWORD};TrustServerCertificate=yes;"
+    )
+    engine = create_engine(f"mssql+pyodbc:///?odbc_connect={params}", fast_executemany=True)
+
+    if not table_exists or has_census:
+        df_ibge.to_sql(
+            "dim_population",
+            engine,
+            if_exists="replace",
+            index=False,
+            dtype={"year": types.Integer(), "population": types.Integer()},
+        )
+    else:
+        # Upsert simples: insere se a tabela existir e atualiza anos presentes
+        existing = pd.read_sql("SELECT year FROM dbo.dim_population", engine)
+        existing_years = set(existing["year"].astype(int))
+        new_rows = df_ibge[~df_ibge["year"].isin(existing_years)]
+        if not new_rows.empty:
+            new_rows.to_sql("dim_population", engine, if_exists="append", index=False)
+        for _, r in df_ibge[df_ibge["year"].isin(existing_years)].iterrows():
+            with engine.begin() as conn:
+                conn.execute(
+                    text("UPDATE dbo.dim_population SET population = :p, source = :s WHERE year = :y"),
+                    {"p": int(r["population"]), "s": r["source"], "y": int(r["year"])}
+                )
+
     print("DEMOGRAPHICS_SYNC_COMPLETE | Target table updated.")
-
-
-if __name__ == "__main__":
-    run_demographics_sync()
