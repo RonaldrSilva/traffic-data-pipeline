@@ -96,6 +96,7 @@ def apply_complex_roads_mapping(df: pd.DataFrame) -> pd.DataFrame:
         return df
 
     df_map[code_col] = df_map[code_col].astype(str).str.replace(r"\.0$", "", regex=True)
+    df_map = df_map.drop_duplicates(subset=[code_col])
 
     df["temp_code"] = df["codlog"].astype(str).str.replace(r"\.0$", "", regex=True)
 
@@ -111,9 +112,9 @@ def apply_complex_roads_mapping(df: pd.DataFrame) -> pd.DataFrame:
     if fallback_col:
         df["complex_road_name"] = df["complex_road_name"].combine_first(df[fallback_col])
 
-    df["is_complex"] = df["temp_code"].map(
-        df_map.set_index(code_col)[code_col].to_dict()
-    ).notna().map({True: "YES", False: "NO"})
+    # Correção do KeyError: usa set + isin em vez de set_index(code_col)[code_col]
+    valid_codes = set(df_map[code_col].dropna())
+    df["is_complex"] = df["temp_code"].isin(valid_codes).map({True: "YES", False: "NO"})
 
     df = df.drop(columns=["temp_code"])
 
@@ -126,7 +127,7 @@ def process_incremental_load(batch_size: int = 1000):
     files = glob.glob(os.path.join(RAW_DIR, "incidents_*.xlsx"))
     if not files:
         print("No raw files found.")
-        print("ENRICHMENT_COMPLETE | No raw files.")
+        print("ENRICHMENT_SKIPPED | No raw files.")
         return
 
     latest_file = Path(max(files, key=os.path.getmtime))
@@ -145,7 +146,7 @@ def process_incremental_load(batch_size: int = 1000):
     df_delta = df_new[~df_new["id_sinistro"].isin(processed_ids)].copy()
     if df_delta.empty:
         print("No new records to process. Master is up to date.")
-        print("ENRICHMENT_COMPLETE | No new records.")
+        print("ENRICHMENT_SKIPPED | No new records.")
         return
 
     print(f"Processing {len(df_delta)} new records in batches of {batch_size}...")
