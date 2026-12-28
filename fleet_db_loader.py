@@ -26,12 +26,11 @@ def load_fleet_to_db():
         print("FLEET_DB_SYNC_SKIPPED | Source dataframe is empty.")
         return
 
-    if "date_ref" in df.columns:
-        df["date_ref"] = pd.to_datetime(
-            df["date_ref"].astype(str),
-            format="%m/%Y",
-            errors="coerce"
-        ).dt.date
+     if "date_ref" in df.columns:
+        raw_dates = df["date_ref"].astype(str).str.strip()
+        parsed = pd.to_datetime(raw_dates, format="%m/%Y", errors="coerce")
+        fallback = pd.to_datetime(raw_dates, errors="coerce", dayfirst=True)
+        df["date_ref"] = parsed.fillna(fallback).dt.date
 
     for col in ["year", "month", "total_vehicles"]:
         if col in df.columns:
