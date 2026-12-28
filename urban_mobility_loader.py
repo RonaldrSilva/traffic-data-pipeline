@@ -20,8 +20,11 @@ USERNAME = os.getenv("DB_USER")
 PASSWORD = os.getenv("DB_PASS")
 
 BASE_DIR = SCRIPT_DIR.parent
-DATA_DIR = BASE_DIR / "data" / "cet"
-INPUT_FILE = DATA_DIR / "urban_mobility_pre_processed.xlsx"
+PROCESSED_DIR = BASE_DIR / "data_lake" / "processed"
+INPUT_FILE = PROCESSED_DIR / "master_mobility_data.xlsx"
+
+PARENT_TABLE = "incidents_data"
+TARGET_TABLE = "Fact_Urban_Mobility_Processed"
 
 params = urllib.parse.quote_plus(
     "DRIVER={ODBC Driver 17 for SQL Server};"
@@ -31,34 +34,35 @@ engine = create_engine(f"mssql+pyodbc:///?odbc_connect={params}", fast_executema
 
 
 def ensure_target_table_exists():
-    sql = """
-    IF OBJECT_ID('dbo.Fact_Urban_Mobility_Processed', 'U') IS NULL
+    sql = f"""
+    IF OBJECT_ID('dbo.{TARGET_TABLE}', 'U') IS NULL
     BEGIN
-        CREATE TABLE dbo.Fact_Urban_Mobility_Processed (
+        CREATE TABLE dbo.{TARGET_TABLE} (
             id_sinistro INT NOT NULL,
             logradouro NVARCHAR(255),
-            street_number NVARCHAR(50),
+            numero_logradouro NVARCHAR(50),
             latitude_original FLOAT,
             longitude_original FLOAT,
             latitude FLOAT,
             longitude FLOAT,
-            road_code NVARCHAR(20),
-            standardized_street_name NVARCHAR(255),
-            traffic_department_id NVARCHAR(10),
-            regional_group_id NVARCHAR(10),
-            sub_prefecture_id NVARCHAR(10),
-            district_name NVARCHAR(100),
-            region_name NVARCHAR(50),
-            road_classification NVARCHAR(50),
-            similarity_score INT,
-            distance_km FLOAT,
-            outside_boundary VARCHAR(10),
-            search_source NVARCHAR(50),
+            codlog NVARCHAR(20),
+            logradouro_pmsp NVARCHAR(255),
+            det NVARCHAR(10),
+            get_sigla NVARCHAR(10),
+            sub_sigla NVARCHAR(10),
+            distrito_nome NVARCHAR(100),
+            regiao_nome NVARCHAR(50),
+            classificacao NVARCHAR(50),
+            similaridade INT,
+            distancia_km FLOAT,
+            fora_circunscricao VARCHAR(10),
+            fonte_busca NVARCHAR(50),
             complex_road_name NVARCHAR(255),
-            is_complex_road NVARCHAR(10),
+            is_complex NVARCHAR(10),
+
             CONSTRAINT fk_mobility_incidents_parent
                 FOREIGN KEY (id_sinistro)
-                REFERENCES sinistros_infosiga (id_sinistro)
+                REFERENCES dbo.{PARENT_TABLE} (id_sinistro)
                 ON DELETE CASCADE
                 ON UPDATE CASCADE
         );
@@ -69,36 +73,50 @@ def ensure_target_table_exists():
 
 
 def recreate_target_table():
-    sql = """
-    IF OBJECT_ID('dbo.Fact_Urban_Mobility_Processed', 'U') IS NOT NULL
-        DROP TABLE dbo.Fact_Urban_Mobility_Processed;
-    """
     with engine.connect() as conn:
-        conn.execution_options(isolation_level="AUTOCOMMIT").execute(text(sql))
+        conn.execution_options(isolation_level="AUTOCOMMIT").execute(
+            text(f"IF OBJECT_ID('dbo.{TARGET_TABLE}', 'U') IS NOT NULL DROP TABLE dbo.{TARGET_TABLE};")
+        )
     ensure_target_table_exists()
 
 
 def normalize_df(df: pd.DataFrame) -> pd.DataFrame:
-    dups = [c for c in df.columns if re.match(r'^(latitude|longitude)\.\d+$', str(c))]
+    dups = [c for c in df.columns if re.match(r"^(latitude|longitude)\.\d+$", str(c))]
     if dups:
         df = df.drop(columns=dups)
 
     df = df.rename(columns={
-        'latitude_geocode': 'latitude',
-        'longitude_geocode': 'longitude'
+        "latitude_geocode": "latitude",
+        "longitude_geocode": "longitude",
+        "street_number": "numero_logradouro",
+        "standardized_street_name": "logradouro_pmsp",
+        "traffic_department_id": "get_sigla",
+        "regional_group_id": "det",
+        "sub_prefecture_id": "sub_sigla",
+        "district_name": "distrito_nome",
+        "region_name": "regiao_nome",
+        "road_classification": "classificacao",
+        "similarity_score": "similaridade",
+        "outside_boundary": "fora_circunscricao",
+        "search_source": "fonte_busca",
+        "road_code": "codlog",
+        "is_complex_road": "is_complex",
     })
 
-    for col in ['latitude_original', 'longitude_original', 'latitude', 'longitude']:
+    for col in ["latitude_original", "longitude_original", "latitude", "longitude"]:
         if col in df.columns:
-            df[col] = pd.to_numeric(df[col].astype(str).str.replace(',', '.'), errors='coerce')
+            df[col] = pd.to_numeric(df[col].astype(str).str.replace(",", "."), errors="coerce")
 
-    if 'latitude' in df.columns and 'latitude_original' in df.columns:
-        df['latitude'] = df['latitude'].where(df['latitude'].notna(), df['latitude_original'])
-    if 'longitude' in df.columns and 'longitude_original' in df.columns:
-        df['longitude'] = df['longitude'].where(df['longitude'].notna(), df['longitude_original'])
+    if "latitude" in df.columns and "latitude_original" in df.columns:
+        df["latitude"] = df["latitude"].where(df["latitude"].notna(), df["latitude_original"])
+    if "longitude" in df.columns and "longitude_original" in df.columns:
+        df["longitude"] = df["longitude"].where(df["longitude"].notna(), df["longitude_original"])
 
-    if 'similarity_score' in df.columns:
-        df['similarity_score'] = df['similarity_score'].fillna(0).astype(int)
+    if "similaridade" in df.columns:
+        df["similaridade"] = pd.to_numeric(df["similaridade"], errors="coerce").fillna(0).astype(int)
+
+    if "id_sinistro" in df.columns:
+        df["id_sinistro"] = pd.to_numeric(df["id_sinistro"], errors="coerce").astype("Int64")
 
     return df
 
@@ -108,7 +126,8 @@ def load_and_sync_data(full_reload: bool = False):
         raise FileNotFoundError(f"Source file not found: {INPUT_FILE}")
 
     print(f"Reading pre-processed data: {INPUT_FILE.name}")
-    df = normalize_df(pd.read_excel(INPUT_FILE, engine='openpyxl'))
+    df = normalize_df(pd.read_excel(INPUT_FILE, engine="openpyxl"))
+    df = df.dropna(subset=["id_sinistro"])
 
     if full_reload:
         print("Full reload requested. Recreating target table...")
@@ -117,15 +136,21 @@ def load_and_sync_data(full_reload: bool = False):
     else:
         ensure_target_table_exists()
         target_ids = set(
-            pd.read_sql("SELECT DISTINCT id_sinistro FROM dbo.Fact_Urban_Mobility_Processed", engine)['id_sinistro']
+            pd.read_sql(
+                f"SELECT DISTINCT id_sinistro FROM dbo.{TARGET_TABLE}", engine
+            )["id_sinistro"].astype(int)
         )
 
     parent_ids = set(
-        pd.read_sql("SELECT DISTINCT id_sinistro FROM dbo.sinistros_infosiga", engine)['id_sinistro']
+        pd.read_sql(
+            f"SELECT DISTINCT id_sinistro FROM dbo.{PARENT_TABLE}", engine
+        )["id_sinistro"].astype(int)
     )
 
-    df_valid = df[df['id_sinistro'].isin(parent_ids)].copy()
-    df_new = df_valid[~df_valid['id_sinistro'].isin(target_ids)].copy()
+    df["id_sinistro"] = df["id_sinistro"].astype(int)
+
+    df_valid = df[df["id_sinistro"].isin(parent_ids)].copy()
+    df_new = df_valid[~df_valid["id_sinistro"].isin(target_ids)].copy()
 
     print("Extraction summary:")
     print(f"  Total in source: {len(df)}")
@@ -138,21 +163,23 @@ def load_and_sync_data(full_reload: bool = False):
         return
 
     target_columns = [
-        'id_sinistro', 'logradouro', 'street_number', 'latitude_original',
-        'longitude_original', 'latitude', 'longitude', 'road_code',
-        'standardized_street_name', 'traffic_department_id', 'regional_group_id',
-        'sub_prefecture_id', 'district_name', 'region_name', 'road_classification',
-        'similarity_score', 'distance_km', 'outside_boundary', 'search_source',
-        'complex_road_name', 'is_complex_road'
+        "id_sinistro", "logradouro", "numero_logradouro",
+        "latitude_original", "longitude_original",
+        "latitude", "longitude",
+        "codlog", "logradouro_pmsp", "det", "get_sigla", "sub_sigla",
+        "distrito_nome", "regiao_nome", "classificacao",
+        "similaridade", "distancia_km", "fora_circunscricao", "fonte_busca",
+        "complex_road_name", "is_complex",
     ]
+
     final_df = df_new[[c for c in target_columns if c in df_new.columns]]
 
     final_df.to_sql(
-        'Fact_Urban_Mobility_Processed',
+        TARGET_TABLE,
         engine,
-        if_exists='append',
+        if_exists="append",
         index=False,
-        chunksize=500
+        chunksize=500,
     )
     print(f"MOBILITY_SYNC_COMPLETE | Inserted: {len(final_df)}")
 
