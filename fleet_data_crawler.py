@@ -1,17 +1,18 @@
 import os
 import sys
 import unicodedata
-import urllib3
+from datetime import datetime
+from pathlib import Path
+
 import pandas as pd
 import requests
-from pathlib import Path
-from datetime import datetime
+import urllib3
 from dotenv import load_dotenv
 from selenium import webdriver
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
-from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
+from selenium.webdriver.support.ui import WebDriverWait
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 load_dotenv(dotenv_path=SCRIPT_DIR / ".env")
@@ -49,6 +50,20 @@ def strip_accents(text: str) -> str:
     )
 
 
+def parse_total_value(raw_val) -> int:
+    if isinstance(raw_val, str):
+        s = raw_val.strip()
+        if "," in s and "." in s:
+            s = s.replace(".", "").replace(",", ".")
+        elif "," in s:
+            s = s.replace(",", ".")
+        elif s.count(".") > 1:
+            s = s.replace(".", "")
+        raw_val = s
+    val = pd.to_numeric(raw_val, errors="coerce")
+    return 0 if pd.isna(val) else int(val)
+
+
 def get_fleet_links(driver, year: int) -> dict:
     url = (
         "https://www.gov.br/transportes/pt-br/assuntos/transito/"
@@ -67,14 +82,14 @@ def get_fleet_links(driver, year: int) -> dict:
     titles = driver.find_elements(
         By.XPATH,
         "//*[contains(translate(text(), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', "
-        "'abcdefghijklmnopqrstuvwxyz'), 'frota nacional')]"
+        "'abcdefghijklmnopqrstuvwxyz'), 'frota nacional')]",
     )
 
     for title in titles:
         text_norm = strip_accents(title.text).upper()
         month_val = next(
             (num for name, num in MONTHS_MAP.items() if strip_accents(name) in text_norm),
-            0
+            0,
         )
         if not month_val:
             continue
@@ -83,7 +98,7 @@ def get_fleet_links(driver, year: int) -> dict:
             link_element = title.find_element(
                 By.XPATH,
                 "following::a[contains(translate(text(), 'ABCDEFGHIJKLMNOPQRSTUVWXYZÇÍ', "
-                "'abcdefghijklmnopqrstuvwxyzci'), 'munic')][1]"
+                "'abcdefghijklmnopqrstuvwxyzci'), 'munic')][1]",
             )
             href = link_element.get_attribute("href")
             if href:
@@ -130,18 +145,10 @@ def process_fleet_file(url: str, year: int, month: int) -> dict:
         raise ValueError(f"Target city (SAO PAULO/SP) not found in file {year}-{month:02d}.")
 
     row = df_sp.iloc[0]
+    if "TOTAL" not in row.index:
+        raise ValueError(f"Column 'TOTAL' not found in file {year}-{month:02d}.")
 
-    # Prioriza a coluna exata 'TOTAL' para não confundir com 'SUBTOTAL'
-    total_col = "TOTAL" if "TOTAL" in row.index else next(
-        (c for c in row.index if str(c).upper().strip() == "TOTAL"),
-        None
-    )
-
-    if total_col:
-        val = pd.to_numeric(row.get(total_col), errors="coerce")
-        total_val = 0 if pd.isna(val) else int(val)
-    else:
-        total_val = 0
+    total_val = parse_total_value(row.get("TOTAL"))
 
     return {
         "date_ref": f"{month:02d}/{year}",
@@ -194,11 +201,11 @@ def run_crawler():
 
         if new_rows:
             df_new = pd.DataFrame(new_rows)
-
-            if not df_history.empty:
-                df_history = pd.concat([df_history, df_new], ignore_index=True)
-            else:
-                df_history = df_new
+            df_history = (
+                pd.concat([df_history, df_new], ignore_index=True)
+                if not df_history.empty
+                else df_new
+            )
 
             subset = [c for c in ["year", "month"] if c in df_history.columns]
             if subset:
@@ -209,6 +216,8 @@ def run_crawler():
                 )
 
             df_history.to_excel(MASTER_FLEET_FILE, index=False)
+            if failed_attempts > 0:
+                print(f"Warning: {failed_attempts} month(s) failed while others succeeded.")
             print(f"FLEET_CRAWL_COMPLETE | Total rows: {len(df_history)}")
 
         elif failed_attempts > 0:
