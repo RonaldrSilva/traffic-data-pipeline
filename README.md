@@ -1,28 +1,34 @@
-#  Urban Mobility & Traffic Data Pipeline
+# Urban Mobility & Traffic Data Pipeline
 
-An automated, resilient Data Engineering pipeline designed to extract, transform, load (ETL), and enrich urban mobility data, traffic incidents, demographics, and vehicle fleet statistics.
+An automated Data Engineering pipeline to extract, transform, load (ETL), and validate urban mobility data: traffic incidents, demographic estimates, and national vehicle fleet statistics.
 
 ## Tech Stack
-- **Language:** Python (Pandas, NumPy, scikit-learn, Selenium)
+- **Language:** Python (Pandas, NumPy, Selenium)
 - **Orchestration:** Prefect
 - **Database:** SQL Server (ODBC Driver 17, SQLAlchemy, PyODBC)
-- **Techniques:** Idempotent Delta Loads, Resilient Bulk Ingestion (`fast_executemany` + safe batch + row-by-row fallback), Isolated Checkpointing, Spatial Analysis, Address Geocoding with Coordinate Fallback.
-
----
+- **Techniques:** Idempotent Delta Loads, Resilient Bulk Ingestion (`fast_executemany` + safe batch + row-by-row fallback), File-Signature Isolated Checkpointing, External FK Management, Coordinate Standardization & Fallback.
 
 ## Pipeline Architecture
 
-The ETL workflow is automated via Prefect (`prefect_orchestrator.py`) across three main data domains:
+The workflow is orchestrated via Prefect (`prefect_orchestrator.py`) and runs monthly between days **14 and 22** (or anytime with `--force`).
 
-### 1. Traffic Incidents (Core Pipeline)
-- **Extraction (`traffic_incidents_downloader.py`):** Downloads public ZIP datasets with retries, backoff, and archive integrity validation. Cleans numeric quantities, text flags, and coordinate decimals.
-- **Staging Load (`traffic_db_loader.py`):** Recreates target staging tables with strict SQL typing, creates timestamped backups, and loads data using `fast_executemany`. If a batch fails, it degrades automatically to safe batches and row-by-row isolation.
-- **Incremental Enrichment (`traffic_enrichment.py`):** Processes only new `id_sinistro` records in batches, using file-signature-isolated checkpoints that are automatically cleaned after success. Applies complex road mapping to both delta and consolidated master, standardizes `latitude_geocode/longitude_geocode` to `latitude/longitude`, removes Excel duplicate columns (`.1`, `.2`), and applies fallback to original coordinates (`latitude_original/longitude_original`) when geocoding is empty.
-- **Warehouse Sync (`urban_mobility_loader.py`):** Executes idempotent delta loads into `Fact_Urban_Mobility_Processed`, validating Foreign Keys against parent incidents and avoiding duplicates. Supports `--full` reload when needed.
+### 1. Traffic Incidents
+- `traffic_incidents_downloader.py`: Downloads public ZIP dataset, validates archive integrity, cleans raw numeric/text/coordinate fields, filters São Paulo incidents.
+- `traffic_db_loader.py`: Drops external FK if needed, recreates staging tables (`incidents_data`, `vehicles_data`, `victims_data`) with strict typing from `INFORMATION_SCHEMA`, runs single rolling backups, and loads with `fast_executemany` + safe batch + row-by-row fallback (resuming from last committed batch).
+- `traffic_enrichment.py`: Processes only new `id_sinistro` records in batches, uses file-signature-isolated checkpoints (loading ALL existing checkpoint batches on resume and cleaning after success), maps complex roads into `complex_road_name`/`is_complex`, normalizes `latitude_geocode/longitude_geocode` → `latitude/longitude`, removes Excel duplicate columns (`.1`, `.2`), and falls back to `latitude_original/longitude_original`.
+- `urban_mobility_loader.py`: Idempotent delta load into `Fact_Urban_Mobility_Processed`, validating FK against `incidents_data` and preventing duplicates. Supports `--full`.
 
-### 2. Demographics (API Integration)
-- **API Consumer (`demographics_pipeline.py`):** Fetches historical and estimated population data from IBGE with retry session and updates `dim_population`.
+### 2. Demographics
+- `demographics_pipeline.py`: Fetches IBGE API data with retry session, prioritizes census over estimates on the same year using stable sorting (`mergesort`), updates `dim_population`.
 
-### 3. National Fleet (Web Scraping)
-- **Headless Crawler (`fleet_data_crawler.py`):** Uses Selenium headless mode to locate and download monthly national fleet files, filtering the target city and deduplicating by `(year, month)`.
-- **Database Sync (`fleet_db_loader.py`):** Normalizes dates/types and loads `dim_fleet_history` with `fast_executemany`.
+### 3. National Fleet
+- `fleet_data_crawler.py`: Headless Selenium crawler, accent-insensitive municipality filter, flexible `TOTAL` column lookup, checks previous year in Jan/Feb, deduplicates by `(year, month)`.
+- `fleet_db_loader.py`: Parses `date_ref` with explicit `%m/%Y`, skips load if DataFrame is empty, writes `dim_fleet_history`.
+
+## Setup
+1. Copy `.env.example` to `.env` and fill credentials/endpoints.
+2. Install dependencies: `pip install -r requirements.txt`.
+3. Run individual scripts or `python prefect_orchestrator.py` (optionally `--force`).
+
+## Roadmap
+- Auxiliary spatial/geocoding modules (TF-IDF fallback, GeoPandas point-in-polygon validation, GeoServer enrichment) are being modularized into `auxiliares/` for the full version of the pipeline.
