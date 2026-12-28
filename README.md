@@ -26,7 +26,7 @@ The workflow is orchestrated via Prefect (`prefect_orchestrator.py`) and runs mo
 - `fleet_db_loader.py`: Parses `date_ref` with explicit `%m/%Y`, skips load if DataFrame is empty, writes `dim_fleet_history`.
 
 ## Setup
-1. Copy `.env.example` to `.env` and fill credentials/endpoints.
+1. Copy `.env.example` to `.env` in the **same directory as the scripts** (the scripts load it via `Path(__file__).parent / ".env"`).
 2. Install dependencies: `pip install -r requirements.txt`.
 3. Run individual scripts or `python prefect_orchestrator.py` (optionally `--force`).
 
