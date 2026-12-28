@@ -22,9 +22,9 @@ def run_script(file_name: str) -> str:
         [sys.executable, "-X", "utf8", str(script_path)],
         capture_output=True,
         text=True,
-        encoding='utf-8',
-        errors='replace',
-        cwd=str(BASE_DIR)
+        encoding="utf-8",
+        errors="replace",
+        cwd=str(BASE_DIR),
     )
 
     if result.returncode == 0:
@@ -39,7 +39,7 @@ def is_already_processed(source_name: str) -> bool:
     current_month = datetime.now().strftime("%Y-%m")
     lock_file = STATUS_DIR / f".status_{source_name}.lock"
     if lock_file.exists():
-        return lock_file.read_text(encoding='utf-8').strip() == current_month
+        return lock_file.read_text(encoding="utf-8").strip() == current_month
     return False
 
 
@@ -47,18 +47,16 @@ def is_already_processed(source_name: str) -> bool:
 def register_success(source_name: str):
     current_month = datetime.now().strftime("%Y-%m")
     lock_file = STATUS_DIR / f".status_{source_name}.lock"
-    lock_file.write_text(current_month, encoding='utf-8')
+    lock_file.write_text(current_month, encoding="utf-8")
 
 
 @flow(name="Urban Mobility Monthly ETL", timeout_seconds=7200)
-def run_monthly_pipeline():
+def run_monthly_pipeline(force: bool = False):
     logger = get_run_logger()
     logger.info("Initializing main orchestrator flow.")
 
-    # ---------------------------------------------------------
     # BLOCK 1: TRAFFIC INCIDENTS
-    # ---------------------------------------------------------
-    if not is_already_processed("incidents"):
+    if force or not is_already_processed("incidents"):
         logger.info("Fetching raw incident data...")
         run_script("traffic_incidents_downloader.py")
 
@@ -84,10 +82,8 @@ def run_monthly_pipeline():
     else:
         logger.info("Incidents pipeline already completed for this month.")
 
-    # ---------------------------------------------------------
-    # BLOCK 2: DEMOGRAPHICS (IBGE)
-    # ---------------------------------------------------------
-    if not is_already_processed("demographics"):
+    # BLOCK 2: DEMOGRAPHICS
+    if force or not is_already_processed("demographics"):
         logger.info("Fetching demographics data from IBGE API...")
         out_demo = run_script("demographics_pipeline.py")
         if "DEMOGRAPHICS_SYNC_COMPLETE" in out_demo:
@@ -97,10 +93,8 @@ def run_monthly_pipeline():
     else:
         logger.info("Demographics already completed for this month.")
 
-    # ---------------------------------------------------------
-    # BLOCK 3: FLEET DATA (SENATRAN)
-    # ---------------------------------------------------------
-    if not is_already_processed("fleet"):
+    # BLOCK 3: FLEET DATA
+    if force or not is_already_processed("fleet"):
         logger.info("Crawling government portal for fleet data...")
         out_fleet = run_script("fleet_data_crawler.py")
 
@@ -118,10 +112,12 @@ def run_monthly_pipeline():
 
 
 if __name__ == "__main__":
+    force_flag = "--force" in sys.argv
     today = datetime.now()
-    if 14 <= today.day <= 22:
-        run_monthly_pipeline()
+    if force_flag or (14 <= today.day <= 22):
+        run_monthly_pipeline(force=force_flag)
     else:
         print(
-            f"Current day is {today.day}. Orchestrator runs between the 14th and 22nd of each month."
+            f"Current day is {today.day}. Orchestrator runs between the 14th and 22nd "
+            f"(use --force to run now)."
         )
