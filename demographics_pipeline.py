@@ -15,8 +15,7 @@ SQL_SERVER = os.getenv("DB_SERVER")
 DATABASE = os.getenv("DB_NAME")
 USERNAME = os.getenv("DB_USER")
 PASSWORD = os.getenv("DB_PASS")
-VERIFY_SSL = os.getenv("VERIFY_SSL", "false").lower() == "true"
-
+VERIFY_SSL = os.getenv("VERIFY_SSL", "true").lower() == "true"
 
 def build_session():
     session = requests.Session()
