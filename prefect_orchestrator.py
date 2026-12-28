@@ -1,8 +1,9 @@
-import sys
 import subprocess
+import sys
 from datetime import datetime
 from pathlib import Path
-from prefect import flow, task, get_run_logger
+
+from prefect import flow, get_run_logger, task
 
 BASE_DIR = Path(__file__).resolve().parent
 STATUS_DIR = BASE_DIR / ".status"
@@ -29,8 +30,7 @@ def run_script(file_name: str) -> str:
     if result.returncode == 0:
         logger.info(f"Successfully finished: {file_name}")
         return result.stdout
-    else:
-        raise Exception(f"Error in {file_name}:\n{result.stderr}")
+    raise Exception(f"Error in {file_name}:\n{result.stderr}")
 
 
 @task(name="Check Source Status")
@@ -63,26 +63,27 @@ def run_monthly_pipeline(force: bool = False):
         out_db = run_script("traffic_db_loader.py")
 
         if "DB_SYNC_COMPLETE" in out_db:
-            logger.info("Running enrichment and spatial pipeline...")
+            logger.info("Running enrichment pipeline...")
             out_enrich = run_script("traffic_enrichment.py")
 
-                    if "DB_SYNC_COMPLETE" in out_db:
-            logger.info("Running enrichment and spatial pipeline...")
-            out_enrich = run_script("traffic_enrichment.py")
-
-            if "ENRICHMENT_COMPLETE" in out_enrich:
-                logger.info("Syncing enriched data to final analytical tables...")
+            if (
+                "ENRICHMENT_COMPLETE" in out_enrich
+                or "ENRICHMENT_SKIPPED_UP_TO_DATE" in out_enrich
+            ):
+                logger.info("Syncing enriched data and ensuring FK in analytical table...")
                 out_final = run_script("urban_mobility_loader.py")
                 if "MOBILITY_SYNC_COMPLETE" in out_final:
                     register_success("incidents")
                 else:
                     logger.warning("Urban mobility loader did not confirm completion.")
-            elif "ENRICHMENT_SKIPPED" in out_enrich:
-                logger.info("No new records to enrich. Skipping final loader.")
+            elif "ENRICHMENT_SKIPPED_NO_RAW" in out_enrich:
+                logger.info("No raw files available for enrichment. Skipping final loader.")
             else:
                 logger.warning("Enrichment did not confirm completion.")
         else:
             logger.info("No new incident data available yet. Will retry next run.")
+    else:
+        logger.info("Incidents pipeline already completed for this month.")
 
     # BLOCK 2: DEMOGRAPHICS
     if force or not is_already_processed("demographics"):
@@ -107,6 +108,8 @@ def run_monthly_pipeline(force: bool = False):
                 register_success("fleet")
             else:
                 logger.warning("Fleet DB loader did not confirm completion.")
+        elif "FLEET_CRAWL_PENDING" in out_fleet:
+            logger.info("No new fleet data available yet. Will retry next run.")
         else:
             logger.warning("Fleet crawler did not confirm completion.")
     else:
@@ -121,5 +124,5 @@ if __name__ == "__main__":
     else:
         print(
             f"Current day is {today.day}. Orchestrator runs between the 14th and 22nd "
-            f"(use --force to run now)."
+            "(use --force to run now)."
         )
