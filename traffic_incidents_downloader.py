@@ -9,15 +9,17 @@ from pathlib import Path
 import urllib3
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+from dotenv import load_dotenv
 
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+SCRIPT_DIR = Path(__file__).resolve().parent
+load_dotenv(dotenv_path=SCRIPT_DIR / ".env")
 
-RAW_DIR = Path(__file__).resolve().parent.parent / "data_lake" / "raw"
+RAW_DIR = SCRIPT_DIR.parent / "data_lake" / "raw"
 INFOSIGA_URL = os.getenv(
     "INFOSIGA_URL",
     "https://infosiga.detran.sp.gov.br/painel/download/file/dados_infosiga.zip"
 )
-VERIFY_SSL = os.getenv("VERIFY_SSL", "false").lower() == "true"
+VERIFY_SSL = os.getenv("VERIFY_SSL", "true").lower() == "true"  # default seguro
 
 
 def strip_accents(text: str) -> str:
