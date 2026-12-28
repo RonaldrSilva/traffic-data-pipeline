@@ -1,15 +1,16 @@
-import pandas as pd
-import requests
-import zipfile
 import os
 import shutil
 import unicodedata
+import zipfile
 from datetime import datetime
 from pathlib import Path
+
+import pandas as pd
+import requests
 import urllib3
+from dotenv import load_dotenv
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
-from dotenv import load_dotenv
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 load_dotenv(dotenv_path=SCRIPT_DIR / ".env")
@@ -17,9 +18,12 @@ load_dotenv(dotenv_path=SCRIPT_DIR / ".env")
 RAW_DIR = SCRIPT_DIR.parent / "data_lake" / "raw"
 INFOSIGA_URL = os.getenv(
     "INFOSIGA_URL",
-    "https://infosiga.detran.sp.gov.br/painel/download/file/dados_infosiga.zip"
+    "https://infosiga.detran.sp.gov.br/painel/download/file/dados_infosiga.zip",
 )
-VERIFY_SSL = os.getenv("VERIFY_SSL", "true").lower() == "true"  # default seguro
+VERIFY_SSL = os.getenv("VERIFY_SSL", "true").lower() == "true"
+
+if not VERIFY_SSL:
+    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 
 def strip_accents(text: str) -> str:
@@ -120,32 +124,51 @@ def fetch_and_process_data():
             df_incidents = df_incidents[mun == "SAO PAULO"]
 
         if "tipo_registro" in df_incidents.columns:
-            tipo = df_incidents["tipo_registro"].astype(str).str.upper().str.strip()
+            tipo = (
+                df_incidents["tipo_registro"]
+                .astype(str)
+                .apply(strip_accents)
+                .str.upper()
+                .str.strip()
+            )
             df_incidents = df_incidents[tipo.isin(["SINISTRO FATAL", "SINISTRO NAO FATAL"])]
 
-        if all(c in df_incidents.columns for c in [
-            "qtd_gravidade_leve", "qtd_gravidade_grave", "qtd_gravidade_fatal",
-            "qtd_gravidade_nao_disponivel", "qtd_gravidade_ileso"
-        ]):
+        if all(
+            c in df_incidents.columns
+            for c in [
+                "qtd_gravidade_leve",
+                "qtd_gravidade_grave",
+                "qtd_gravidade_fatal",
+                "qtd_gravidade_nao_disponivel",
+                "qtd_gravidade_ileso",
+            ]
+        ):
             somente_ilesos = (
-                (df_incidents["qtd_gravidade_leve"] == 0) &
-                (df_incidents["qtd_gravidade_grave"] == 0) &
-                (df_incidents["qtd_gravidade_fatal"] == 0) &
-                (df_incidents["qtd_gravidade_nao_disponivel"] == 0) &
-                (df_incidents["qtd_gravidade_ileso"] >= 0)
+                (df_incidents["qtd_gravidade_leve"] == 0)
+                & (df_incidents["qtd_gravidade_grave"] == 0)
+                & (df_incidents["qtd_gravidade_fatal"] == 0)
+                & (df_incidents["qtd_gravidade_nao_disponivel"] == 0)
+                & (df_incidents["qtd_gravidade_ileso"] >= 0)
             )
             df_incidents = df_incidents[~somente_ilesos]
 
-        valid_ids = df_incidents["id_sinistro"].unique() if "id_sinistro" in df_incidents.columns else []
+        valid_ids = (
+            df_incidents["id_sinistro"].unique() if "id_sinistro" in df_incidents.columns else []
+        )
 
         print("Processing victims and vehicles...")
         df_people = load_and_filter("pessoas")
         if not df_people.empty and "id_sinistro" in df_people.columns:
             df_people = df_people[df_people["id_sinistro"].isin(valid_ids)]
             if "gravidade_lesao" in df_people.columns:
-                df_people = df_people[
-                    df_people["gravidade_lesao"].astype(str).str.upper() != "ILESO"
-                ]
+                grav = (
+                    df_people["gravidade_lesao"]
+                    .astype(str)
+                    .apply(strip_accents)
+                    .str.upper()
+                    .str.strip()
+                )
+                df_people = df_people[grav != "ILESO"]
 
         df_vehicles = load_and_filter("veiculos")
         if not df_vehicles.empty and "id_sinistro" in df_vehicles.columns:
@@ -160,8 +183,7 @@ def fetch_and_process_data():
 
     finally:
         shutil.rmtree(temp_path, ignore_errors=True)
-        if zip_file.exists():
-            zip_file.unlink()
+        zip_file.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
