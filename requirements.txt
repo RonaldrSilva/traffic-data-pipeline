@@ -1,5 +1,6 @@
 pandas
 numpy
+pyarrow
 requests
 urllib3
 python-dotenv
