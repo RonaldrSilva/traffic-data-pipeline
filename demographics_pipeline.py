@@ -1,12 +1,14 @@
+import os
+import urllib.parse
+from pathlib import Path
+
 import pandas as pd
 import requests
-import urllib.parse
-import os
-from pathlib import Path
-from sqlalchemy import create_engine, types
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
+import urllib3
 from dotenv import load_dotenv
+from requests.adapters import HTTPAdapter
+from sqlalchemy import create_engine, text, types
+from urllib3.util.retry import Retry
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 load_dotenv(dotenv_path=SCRIPT_DIR / ".env")
@@ -17,19 +19,30 @@ USERNAME = os.getenv("DB_USER")
 PASSWORD = os.getenv("DB_PASS")
 VERIFY_SSL = os.getenv("VERIFY_SSL", "true").lower() == "true"
 
-def build_session():
+if not VERIFY_SSL:
+    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+
+def build_session() -> requests.Session:
     session = requests.Session()
-    retry = Retry(connect=3, read=3, backoff_factor=1, status_forcelist=[429, 500, 502, 503, 504])
+    retry = Retry(
+        connect=3,
+        read=3,
+        backoff_factor=1,
+        status_forcelist=[429, 500, 502, 503, 504],
+    )
     session.mount("https://", HTTPAdapter(max_retries=retry))
     session.headers.update({"User-Agent": "Mozilla/5.0"})
     return session
 
 
-def fetch_ibge_data(session, url: str, source_name: str, priority: int) -> pd.DataFrame:
+def fetch_ibge_data(session: requests.Session, url: str, source_name: str, priority: int) -> pd.DataFrame:
     try:
         resp = session.get(url, verify=VERIFY_SSL, timeout=60)
         resp.raise_for_status()
         payload = resp.json()
+        if not isinstance(payload, list) or not payload or "resultados" not in payload[0]:
+            raise ValueError(f"Unexpected payload format from IBGE ({source_name}).")
         series = payload[0]["resultados"][0]["series"][0]["serie"]
         df = pd.DataFrame(list(series.items()), columns=["year", "population"])
         df = df[df["population"] != "..."]
@@ -50,6 +63,7 @@ def run_demographics_sync():
     print("Initializing IBGE demographics sync...")
     session = build_session()
 
+    # City code 3550308 = São Paulo
     url_est = "https://servicodados.ibge.gov.br/api/v3/agregados/6579/periodos/all/variaveis/9324?localidades=N6[3550308]"
     url_censo = "https://servicodados.ibge.gov.br/api/v3/agregados/631/periodos/all/variaveis/93?localidades=N6[3550308]"
 
@@ -60,9 +74,8 @@ def run_demographics_sync():
     if not frames:
         raise RuntimeError("No demographics data returned from IBGE API.")
 
-    df_ibge = pd.concat(frames, ignore_index=True)
     df_ibge = (
-        df_ibge
+        pd.concat(frames, ignore_index=True)
         .sort_values(by=["year", "source_priority"], kind="mergesort")
         .drop_duplicates(subset=["year"], keep="last")
         .drop(columns=["source_priority"])
@@ -70,50 +83,73 @@ def run_demographics_sync():
 
     params = urllib.parse.quote_plus(
         "DRIVER={ODBC Driver 17 for SQL Server};"
-        f"SERVER={SQL_SERVER};DATABASE={DATABASE};UID={USERNAME};PWD={PASSWORD};TrustServerCertificate=yes;"
+        f"SERVER={SQL_SERVER};DATABASE={DATABASE};UID={USERNAME};PWD={PASSWORD};"
+        "TrustServerCertificate=yes;"
     )
     engine = create_engine(f"mssql+pyodbc:///?odbc_connect={params}", fast_executemany=True)
 
-       df_ibge = (
-        df_ibge
-        .sort_values(by=["year", "source_priority"], kind="mergesort")
-        .drop_duplicates(subset=["year"], keep="last")
-        .drop(columns=["source_priority"])
-    )
+    with engine.connect() as conn:
+        table_exists = conn.execute(
+            text("SELECT OBJECT_ID('dbo.dim_population', 'U')")
+        ).scalar() is not None
 
-    # Se o censo falhou, não apaga anos históricos do censo que já estão no banco
     has_census = not df_cen.empty
-    table_exists = pd.read_sql(
-        "SELECT OBJECT_ID('dbo.dim_population', 'U') AS oid",
-        engine
-    ).iloc[0]["oid"] is not None
+    has_estimates = not df_est.empty
 
-    params = urllib.parse.quote_plus(
-        "DRIVER={ODBC Driver 17 for SQL Server};"
-        f"SERVER={SQL_SERVER};DATABASE={DATABASE};UID={USERNAME};PWD={PASSWORD};TrustServerCertificate=yes;"
-    )
-    engine = create_engine(f"mssql+pyodbc:///?odbc_connect={params}", fast_executemany=True)
-
-    if not table_exists or has_census:
+    if not table_exists or (has_census and has_estimates):
         df_ibge.to_sql(
             "dim_population",
             engine,
             if_exists="replace",
             index=False,
-            dtype={"year": types.Integer(), "population": types.Integer()},
+            dtype={
+                "year": types.Integer(),
+                "population": types.Integer(),
+                "source": types.VARCHAR(20),
+            },
         )
     else:
-        # Upsert simples: insere se a tabela existir e atualiza anos presentes
-        existing = pd.read_sql("SELECT year FROM dbo.dim_population", engine)
-        existing_years = set(existing["year"].astype(int))
-        new_rows = df_ibge[~df_ibge["year"].isin(existing_years)]
-        if not new_rows.empty:
-            new_rows.to_sql("dim_population", engine, if_exists="append", index=False)
-        for _, r in df_ibge[df_ibge["year"].isin(existing_years)].iterrows():
-            with engine.begin() as conn:
+        # Partial API response: upsert without wiping historical years or overwriting census with estimates
+        existing = pd.read_sql("SELECT year, source FROM dbo.dim_population", engine)
+        existing = existing.dropna(subset=["year"])
+        existing_sources = dict(
+            zip(existing["year"].astype(int), existing["source"].astype(str).str.lower())
+        )
+
+        new_rows = df_ibge[~df_ibge["year"].isin(existing_sources.keys())]
+        existing_rows = df_ibge[df_ibge["year"].isin(existing_sources.keys())]
+
+        with engine.begin() as conn:
+            if not new_rows.empty:
+                new_rows.to_sql(
+                    "dim_population",
+                    conn,
+                    if_exists="append",
+                    index=False,
+                    dtype={
+                        "year": types.Integer(),
+                        "population": types.Integer(),
+                        "source": types.VARCHAR(20),
+                    },
+                )
+
+            for _, r in existing_rows.iterrows():
+                year_val = int(r["year"])
+                incoming_source = str(r["source"]).lower()
+                current_source = existing_sources.get(year_val, "")
+                if current_source == "censo" and incoming_source == "estimativa":
+                    continue
                 conn.execute(
-                    text("UPDATE dbo.dim_population SET population = :p, source = :s WHERE year = :y"),
-                    {"p": int(r["population"]), "s": r["source"], "y": int(r["year"])}
+                    text(
+                        "UPDATE dbo.dim_population "
+                        "SET population = :p, source = :s "
+                        "WHERE year = :y"
+                    ),
+                    {"p": int(r["population"]), "s": r["source"], "y": year_val},
                 )
 
     print("DEMOGRAPHICS_SYNC_COMPLETE | Target table updated.")
+
+
+if __name__ == "__main__":
+    run_demographics_sync()
