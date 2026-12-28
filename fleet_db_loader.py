@@ -1,5 +1,5 @@
 import pandas as pd
-from sqlalchemy import create_engine, Date 
+from sqlalchemy import create_engine, Date, Integer
 from pathlib import Path
 import urllib.parse
 import os
@@ -16,21 +16,41 @@ PASSWORD = os.getenv("DB_PASS")
 SOURCE_FILE = SCRIPT_DIR.parent / "data_lake" / "fleet" / "national_fleet_history.xlsx"
 TABLE_NAME = 'dim_fleet_history'
 
+
 def load_fleet_to_db():
     if not SOURCE_FILE.exists():
-        print("Source file missing.")
-        return
+        raise FileNotFoundError(f"Source file missing: {SOURCE_FILE}")
 
     df = pd.read_excel(SOURCE_FILE)
     if 'date_ref' in df.columns:
         df['date_ref'] = pd.to_datetime(df['date_ref'], dayfirst=True, errors='coerce').dt.date
-    
-    params = urllib.parse.quote_plus(f"DRIVER={{ODBC Driver 17 for SQL Server}};SERVER={SQL_SERVER};DATABASE={DATABASE};UID={USERNAME};PWD={PASSWORD};TrustServerCertificate=yes;")
+
+    for col in ['year', 'month', 'total_vehicles']:
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors='coerce').fillna(0).astype(int)
+
+    params = urllib.parse.quote_plus(
+        "DRIVER={ODBC Driver 17 for SQL Server};"
+        f"SERVER={SQL_SERVER};DATABASE={DATABASE};UID={USERNAME};PWD={PASSWORD};"
+        "TrustServerCertificate=yes;"
+    )
     engine = create_engine(f"mssql+pyodbc:///?odbc_connect={params}", fast_executemany=True)
-    
-    print(f"Syncing {len(df)} records to target database...")
-    df.to_sql(TABLE_NAME, con=engine, if_exists='replace', index=False, dtype={'date_ref': Date()})
-    print("Database sync complete.")
+
+    print(f"Syncing {len(df)} fleet records to {TABLE_NAME}...")
+    df.to_sql(
+        TABLE_NAME,
+        con=engine,
+        if_exists='replace',
+        index=False,
+        dtype={
+            'date_ref': Date(),
+            'year': Integer(),
+            'month': Integer(),
+            'total_vehicles': Integer()
+        }
+    )
+    print("FLEET_DB_SYNC_COMPLETE")
+
 
 if __name__ == "__main__":
     load_fleet_to_db()
