@@ -6,7 +6,6 @@ import glob
 import numpy as np
 import sys
 from pathlib import Path
-from datetime import datetime
 from dotenv import load_dotenv
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -203,7 +202,6 @@ def backup_tables(cursor, tables):
 
 
 def drop_external_fk_if_exists(cursor):
-    """Remove FK de Fact_Urban_Mobility_Processed para permitir DROP de incidents_data."""
     try:
         cursor.execute("""
             IF OBJECT_ID('dbo.Fact_Urban_Mobility_Processed', 'U') IS NOT NULL
@@ -226,10 +224,7 @@ def process_table_df(df: pd.DataFrame, table_name: str, conn) -> pd.DataFrame:
     out = pd.DataFrame(columns=expected)
 
     for target in expected:
-        if target in df.columns:
-            out[target] = df[target]
-        else:
-            out[target] = None
+        out[target] = df[target] if target in df.columns else None
 
     out = apply_sql_typing(out, table_name, conn)
 
@@ -244,6 +239,23 @@ def process_table_df(df: pd.DataFrame, table_name: str, conn) -> pd.DataFrame:
 
 
 def load_data():
+    search_map = {
+        "incidents_data": "incidents_*.xlsx",
+        "victims_data": "victims_*.xlsx",
+        "vehicles_data": "vehicles_*.xlsx",
+    }
+
+    found_files = {
+        table: glob.glob(os.path.join(BASE_PATH, pattern))
+        for table, pattern in search_map.items()
+    }
+
+    # ✅ Não toca no banco se não houver nenhum arquivo novo
+    if not any(found_files.values()):
+        print("No raw files found in data_lake/raw. Aborting without touching database.")
+        print("DB_SYNC_EMPTY | No rows loaded.")
+        return
+
     conn = get_connection()
     cursor = conn.cursor()
     cursor.fast_executemany = True
@@ -268,16 +280,10 @@ def load_data():
         cursor.execute(schema_sql)
         conn.commit()
 
-    search_map = {
-        "incidents_data": "incidents_*.xlsx",
-        "victims_data": "victims_*.xlsx",
-        "vehicles_data": "vehicles_*.xlsx",
-    }
-
     total_loaded = 0
 
     for table in ["incidents_data", "victims_data", "vehicles_data"]:
-        files = glob.glob(os.path.join(BASE_PATH, search_map[table]))
+        files = found_files[table]
         if not files:
             print(f"No files found for {table}")
             continue
@@ -347,7 +353,8 @@ def load_data():
                         conn.rollback()
                         sys.exit(1)
                 conn.commit()
-                total_loaded += len(data) - already_committed
+                # ✅ Soma total do lote (já commitado + row-by-row)
+                total_loaded += len(data)
 
     conn.close()
 
