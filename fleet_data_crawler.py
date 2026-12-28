@@ -1,25 +1,42 @@
+import os
+import sys
+import unicodedata
+import urllib3
 import pandas as pd
 import requests
-import time
-import unicodedata
 from pathlib import Path
 from datetime import datetime
+from dotenv import load_dotenv
 from selenium import webdriver
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
-import urllib3
 
-urllib3.disable_warnings()
+SCRIPT_DIR = Path(__file__).resolve().parent
+load_dotenv(dotenv_path=SCRIPT_DIR / ".env")
 
-BASE_DIR = Path(__file__).resolve().parent.parent / "data_lake" / "fleet"
+VERIFY_SSL = os.getenv("VERIFY_SSL", "true").lower() == "true"
+if not VERIFY_SSL:
+    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+BASE_DIR = SCRIPT_DIR.parent / "data_lake" / "fleet"
 MASTER_FLEET_FILE = BASE_DIR / "national_fleet_history.xlsx"
 
 MONTHS_MAP = {
-    "JANEIRO": 1, "FEVEREIRO": 2, "MARCO": 3, "MARÇO": 3, "ABRIL": 4,
-    "MAIO": 5, "JUNHO": 6, "JULHO": 7, "AGOSTO": 8, "SETEMBRO": 9,
-    "OUTUBRO": 10, "NOVEMBRO": 11, "DEZEMBRO": 12
+    "JANEIRO": 1,
+    "FEVEREIRO": 2,
+    "MARCO": 3,
+    "MARÇO": 3,
+    "ABRIL": 4,
+    "MAIO": 5,
+    "JUNHO": 6,
+    "JULHO": 7,
+    "AGOSTO": 8,
+    "SETEMBRO": 9,
+    "OUTUBRO": 10,
+    "NOVEMBRO": 11,
+    "DEZEMBRO": 12,
 }
 
 
@@ -33,10 +50,14 @@ def strip_accents(text: str) -> str:
 
 
 def get_fleet_links(driver, year: int) -> dict:
-    url = f"https://www.gov.br/transportes/pt-br/assuntos/transito/conteudo-Senatran/frota-de-veiculos-{year}"
+    url = (
+        "https://www.gov.br/transportes/pt-br/assuntos/transito/"
+        f"conteudo-Senatran/frota-de-veiculos-{year}"
+    )
     driver.get(url)
+
     try:
-        WebDriverWait(driver, 10).until(
+        WebDriverWait(driver, 15).until(
             EC.presence_of_element_located((By.TAG_NAME, "body"))
         )
     except Exception:
@@ -45,19 +66,24 @@ def get_fleet_links(driver, year: int) -> dict:
     links_dict = {}
     titles = driver.find_elements(
         By.XPATH,
-        "//*[contains(translate(text(), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'frota nacional')]"
+        "//*[contains(translate(text(), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', "
+        "'abcdefghijklmnopqrstuvwxyz'), 'frota nacional')]"
     )
 
     for title in titles:
         text_norm = strip_accents(title.text).upper()
-        month_val = next((num for name, num in MONTHS_MAP.items() if strip_accents(name) in text_norm), 0)
+        month_val = next(
+            (num for name, num in MONTHS_MAP.items() if strip_accents(name) in text_norm),
+            0
+        )
         if not month_val:
             continue
 
         try:
             link_element = title.find_element(
                 By.XPATH,
-                "following::a[contains(translate(text(), 'ABCDEFGHIJKLMNOPQRSTUVWXYZÇÍ', 'abcdefghijklmnopqrstuvwxyzci'), 'munic')][1]"
+                "following::a[contains(translate(text(), 'ABCDEFGHIJKLMNOPQRSTUVWXYZÇÍ', "
+                "'abcdefghijklmnopqrstuvwxyzci'), 'munic')][1]"
             )
             href = link_element.get_attribute("href")
             if href:
@@ -72,7 +98,7 @@ def process_fleet_file(url: str, year: int, month: int) -> dict:
     BASE_DIR.mkdir(parents=True, exist_ok=True)
     temp_file = BASE_DIR / f"temp_{year}_{month}.xlsx"
 
-    resp = requests.get(url, verify=False, timeout=120)
+    resp = requests.get(url, verify=VERIFY_SSL, timeout=120)
     resp.raise_for_status()
     with open(temp_file, "wb") as f:
         f.write(resp.content)
@@ -85,8 +111,14 @@ def process_fleet_file(url: str, year: int, month: int) -> dict:
                 df.columns = [strip_accents(str(c)).strip().upper() for c in df.columns]
                 if "UF" in df.columns and "MUNICIPIO" in df.columns:
                     uf = df["UF"].astype(str).str.upper().str.strip()
-                    mun = df["MUNICIPIO"].astype(str).apply(strip_accents).str.upper().str.strip()
-                    df_sp = df[(uf == "SP") & (mun.str.contains("SAO PAULO"))]
+                    mun = (
+                        df["MUNICIPIO"]
+                        .astype(str)
+                        .apply(strip_accents)
+                        .str.upper()
+                        .str.strip()
+                    )
+                    df_sp = df[(uf == "SP") & (mun == "SAO PAULO")]
                     if not df_sp.empty:
                         break
             except Exception:
@@ -95,11 +127,21 @@ def process_fleet_file(url: str, year: int, month: int) -> dict:
         temp_file.unlink(missing_ok=True)
 
     if df_sp.empty:
-        raise ValueError("Target city not found in downloaded file.")
+        raise ValueError(f"Target city (SAO PAULO/SP) not found in file {year}-{month:02d}.")
 
     row = df_sp.iloc[0]
-    total_col = next((c for c in row.index if "TOTAL" in str(c).upper()), None)
-    total_val = int(pd.to_numeric(row.get(total_col, 0), errors="coerce") or 0) if total_col else 0
+
+    # Prioriza a coluna exata 'TOTAL' para não confundir com 'SUBTOTAL'
+    total_col = "TOTAL" if "TOTAL" in row.index else next(
+        (c for c in row.index if str(c).upper().strip() == "TOTAL"),
+        None
+    )
+
+    if total_col:
+        val = pd.to_numeric(row.get(total_col), errors="coerce")
+        total_val = 0 if pd.isna(val) else int(val)
+    else:
+        total_val = 0
 
     return {
         "date_ref": f"{month:02d}/{year}",
@@ -120,23 +162,39 @@ def run_crawler():
     driver = webdriver.Chrome(options=options)
 
     try:
-        df_history = pd.read_excel(MASTER_FLEET_FILE) if MASTER_FLEET_FILE.exists() else pd.DataFrame()
+        df_history = (
+            pd.read_excel(MASTER_FLEET_FILE)
+            if MASTER_FLEET_FILE.exists()
+            else pd.DataFrame()
+        )
 
-        current_year = datetime.now().year
-        years_to_check = [current_year, current_year - 1] if datetime.now().month <= 2 else [current_year]
+        today = datetime.now()
+        current_year = today.year
+        years_to_check = (
+            [current_year, current_year - 1]
+            if today.month <= 2
+            else [current_year]
+        )
 
         new_rows = []
+        failed_attempts = 0
+        total_links_found = 0
+
         for y in years_to_check:
             links = get_fleet_links(driver, y)
+            total_links_found += len(links)
+
             for month, link in sorted(links.items()):
                 print(f"Fetching fleet data for {month:02d}/{y}...")
                 try:
                     new_rows.append(process_fleet_file(link, y, month))
                 except Exception as e:
-                    print(f"Skipping {month}/{y}: {e}")
+                    failed_attempts += 1
+                    print(f"Skipping {month:02d}/{y}: {e}")
 
         if new_rows:
             df_new = pd.DataFrame(new_rows)
+
             if not df_history.empty:
                 df_history = pd.concat([df_history, df_new], ignore_index=True)
             else:
@@ -144,12 +202,28 @@ def run_crawler():
 
             subset = [c for c in ["year", "month"] if c in df_history.columns]
             if subset:
-                df_history = df_history.sort_values(subset).drop_duplicates(subset=subset, keep="last")
+                df_history = (
+                    df_history
+                    .sort_values(subset)
+                    .drop_duplicates(subset=subset, keep="last")
+                )
 
             df_history.to_excel(MASTER_FLEET_FILE, index=False)
             print(f"FLEET_CRAWL_COMPLETE | Total rows: {len(df_history)}")
+
+        elif failed_attempts > 0:
+            print(
+                f"FLEET_CRAWL_FAILED | {failed_attempts} attempt(s) failed "
+                f"(links found: {total_links_found})."
+            )
+            sys.exit(1)
+
         else:
-            print("FLEET_CRAWL_COMPLETE | No new data available.")
+            print(
+                f"FLEET_CRAWL_PENDING | No new data available yet "
+                f"(links found: {total_links_found})."
+            )
+
     finally:
         driver.quit()
 
