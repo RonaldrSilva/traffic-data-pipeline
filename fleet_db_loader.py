@@ -14,7 +14,7 @@ USERNAME = os.getenv("DB_USER")
 PASSWORD = os.getenv("DB_PASS")
 
 SOURCE_FILE = SCRIPT_DIR.parent / "data_lake" / "fleet" / "national_fleet_history.xlsx"
-TABLE_NAME = 'dim_fleet_history'
+TABLE_NAME = "dim_fleet_history"
 
 
 def load_fleet_to_db():
@@ -22,17 +22,24 @@ def load_fleet_to_db():
         raise FileNotFoundError(f"Source file missing: {SOURCE_FILE}")
 
     df = pd.read_excel(SOURCE_FILE)
-    if 'date_ref' in df.columns:
-        df['date_ref'] = pd.to_datetime(df['date_ref'], dayfirst=True, errors='coerce').dt.date
+    if df.empty:
+        print("FLEET_DB_SYNC_SKIPPED | Source dataframe is empty.")
+        return
 
-    for col in ['year', 'month', 'total_vehicles']:
+    if "date_ref" in df.columns:
+        df["date_ref"] = pd.to_datetime(
+            df["date_ref"].astype(str),
+            format="%m/%Y",
+            errors="coerce"
+        ).dt.date
+
+    for col in ["year", "month", "total_vehicles"]:
         if col in df.columns:
-            df[col] = pd.to_numeric(df[col], errors='coerce').fillna(0).astype(int)
+            df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).astype(int)
 
     params = urllib.parse.quote_plus(
         "DRIVER={ODBC Driver 17 for SQL Server};"
-        f"SERVER={SQL_SERVER};DATABASE={DATABASE};UID={USERNAME};PWD={PASSWORD};"
-        "TrustServerCertificate=yes;"
+        f"SERVER={SQL_SERVER};DATABASE={DATABASE};UID={USERNAME};PWD={PASSWORD};TrustServerCertificate=yes;"
     )
     engine = create_engine(f"mssql+pyodbc:///?odbc_connect={params}", fast_executemany=True)
 
@@ -40,14 +47,14 @@ def load_fleet_to_db():
     df.to_sql(
         TABLE_NAME,
         con=engine,
-        if_exists='replace',
+        if_exists="replace",
         index=False,
         dtype={
-            'date_ref': Date(),
-            'year': Integer(),
-            'month': Integer(),
-            'total_vehicles': Integer()
-        }
+            "date_ref": Date(),
+            "year": Integer(),
+            "month": Integer(),
+            "total_vehicles": Integer(),
+        },
     )
     print("FLEET_DB_SYNC_COMPLETE")
 
