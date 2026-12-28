@@ -1,4 +1,3 @@
-import os
 import sys
 import subprocess
 from datetime import datetime
@@ -67,20 +66,23 @@ def run_monthly_pipeline(force: bool = False):
             logger.info("Running enrichment and spatial pipeline...")
             out_enrich = run_script("traffic_enrichment.py")
 
+                    if "DB_SYNC_COMPLETE" in out_db:
+            logger.info("Running enrichment and spatial pipeline...")
+            out_enrich = run_script("traffic_enrichment.py")
+
             if "ENRICHMENT_COMPLETE" in out_enrich:
                 logger.info("Syncing enriched data to final analytical tables...")
                 out_final = run_script("urban_mobility_loader.py")
-
                 if "MOBILITY_SYNC_COMPLETE" in out_final:
                     register_success("incidents")
                 else:
                     logger.warning("Urban mobility loader did not confirm completion.")
+            elif "ENRICHMENT_SKIPPED" in out_enrich:
+                logger.info("No new records to enrich. Skipping final loader.")
             else:
                 logger.warning("Enrichment did not confirm completion.")
         else:
             logger.info("No new incident data available yet. Will retry next run.")
-    else:
-        logger.info("Incidents pipeline already completed for this month.")
 
     # BLOCK 2: DEMOGRAPHICS
     if force or not is_already_processed("demographics"):
